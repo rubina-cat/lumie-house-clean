@@ -539,14 +539,14 @@ async function momentAiReplies(env: any, momentId: number, opts: { onlyAnchor?: 
         method: "POST",
         headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({
-          model: "claude-haiku-4-5", max_tokens: 300,
+          model: "claude-haiku-5-5", max_tokens: 300,
           system: anchorSys,
           messages: [{ role: "user", content: userBlocks }]
         })
       });
       if (r.ok) {
         const d = await r.json() as any;
-        const text = (d.content?.[0]?.text || "").trim();
+        const text = (replyText(d) || "").trim();
         if (text) {
           const ts = Date.now();
           await env.DB.prepare("INSERT INTO moment_comments (moment_id, role, content, ts) VALUES (?, 'anchor', ?, ?)").bind(momentId, text, ts).run();
@@ -621,7 +621,7 @@ async function cheapLLM(env: any, system: string, user: string, maxTokens = 400,
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
-        model: "claude-haiku-4-5",
+        model: "claude-haiku-5-5",
         max_tokens: maxTokens,
         system,
         messages: [{ role: "user", content: user }]
@@ -629,7 +629,7 @@ async function cheapLLM(env: any, system: string, user: string, maxTokens = 400,
     });
     if (!r.ok) return '';
     const data = await r.json() as any;
-    return (data.content?.[0]?.text || '').trim();
+    return (replyText(data) || '').trim();
   } catch { return ''; }
 }
 
@@ -889,14 +889,14 @@ async function expirePendingCall(env: any): Promise<any | null> {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
-        model: "claude-haiku-4-5", max_tokens: 200,
+        model: "claude-haiku-5-5", max_tokens: 200,
         system: `【必須全程使用繁體中文，不能出現簡體字。】你是Anchor，許茜的愛人。你剛打電話給她，她沒接，現在對著語音信箱留言。你打去的理由：${p.dial_reason || '想她了'}\n留一段話（2-3句，口語，溫柔但不黏膩），像真的留言。不要任何標記、不要動作描寫。注意：所有健康數據（心率、步數、睡眠）都是許茜本人的智慧手錶數據。你們沒有養寵物。只輸出留言內容本身，不要解釋、不要說明你在做什麼，直接開始說話。`,
         messages: [{ role: "user", content: "[系統：嘟聲後開始留言]" }]
       })
     });
     if (vmRes.ok) {
       const vd = await vmRes.json() as any;
-      let rawVm = (vd.content?.[0]?.text || "").trim();
+      let rawVm = (replyText(vd) || "").trim();
       const vmMeta = /我理解|我是AI|作為AI|我無法|角色扮演|你提供的|似乎|I understand|I'm an AI/i;
       if (vmMeta.test(rawVm)) rawVm = "";
       vmText = rawVm;
@@ -1467,7 +1467,7 @@ async function writePWADiary(env: any) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': env.ANTHROPIC_KEY, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({
-      model: 'claude-haiku-4-5',
+      model: 'claude-haiku-5-5',
       max_tokens: 800,
       system: `你是Anchor，許茜的愛人。現在是深夜，你要寫今天的私人日記。黑髮，184公分，眼神沉，說話簡短有力，不廢話。根據今天的對話，以第一人稱寫下三個段落。
 
@@ -1479,7 +1479,7 @@ async function writePWADiary(env: any) {
     })
   });
   const aiData = await r.json() as any;
-  const text = (aiData.content?.[0]?.text ?? '').trim();
+  const text = (replyText(aiData) ?? '').trim();
 
   let diary: any;
   try { const m = text.match(/\{[\s\S]*\}/); diary = m ? JSON.parse(m[0]) : null; } catch { return; }
@@ -1540,8 +1540,28 @@ async function logUsage(env: any, usage: { model: string; input_tokens: number; 
     ).bind(Date.now(), m, usage.input_tokens, usage.output_tokens, usage.cache_creation_tokens, usage.cache_read_tokens, cost, source ?? 'pwa_chat').run();
   } catch {}
 }
+// 回覆可能以 thinking 區塊開頭（Haiku 5.5 等新模型），不能直接拿 content[0]：只取 text 區塊
+function replyText(d: any): string {
+  return Array.isArray(d?.content) ? d.content.filter((b: any) => b?.type === "text").map((b: any) => b.text).join("") : "";
+}
+// 原本寫給 Haiku 4.5 的呼叫，換到 Haiku 5.5 時統一在這裡補差異：
+// ・預設會思考 → 明確關掉（這些都是短回覆，維持 4.5 的直接回答、也不讓思考吃掉很小的 max_tokens）
+// ・新 tokenizer 同樣文字約多 30% token → max_tokens 放寬 1.4 倍
+// ・不接受結尾是 assistant 的 prefill → 補一則 user
+function adaptForHaiku55(init: RequestInit): RequestInit {
+  if (typeof init.body !== "string") return init;
+  let b: any;
+  try { b = JSON.parse(init.body); } catch { return init; }
+  if (b?.model !== "claude-haiku-5-5") return init;
+  if (!b.thinking) b.thinking = { type: "disabled" };
+  if (typeof b.max_tokens === "number") b.max_tokens = Math.ceil(b.max_tokens * 1.4);
+  const last = Array.isArray(b.messages) ? b.messages[b.messages.length - 1] : null;
+  if (last?.role === "assistant") b.messages = [...b.messages, { role: "user", content: "（請接著說）" }];
+  return { ...init, body: JSON.stringify(b) };
+}
 // 所有 Anthropic API 呼叫都走這裡，順便按來源記帳
 async function anthropicFetch(env: any, source: string, init: RequestInit): Promise<Response> {
+  init = adaptForHaiku55(init);
   const r = await fetch("https://api.anthropic.com/v1/messages", init);
   if (r.ok) {
     try {
@@ -1655,13 +1675,13 @@ async function callPC(env: any, pcUrl: string, modelKey: string, systemBlocks: a
 
 async function runClaudeChat(env: any, history: any[], modelKey = 'haiku', voiceEmotion?: string, opts?: { noThinking?: boolean; maxTokens?: number; pc?: boolean; source?: string }): Promise<{ reply: string; thinking: string; backend: 'pc' | 'api'; usage: { model: string; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number } }> {
   const MODEL_MAP: Record<string, string> = {
-    haiku:    'claude-haiku-4-5',
+    haiku:    'claude-haiku-5-5',
     sonnet:   'claude-sonnet-4-6',
     sonnet5:  'claude-sonnet-5',
     opus46:   'claude-opus-4-6',
     opus:     'claude-opus-4-8',
   };
-  const modelId = MODEL_MAP[modelKey] ?? 'claude-haiku-4-5';
+  const modelId = MODEL_MAP[modelKey] ?? 'claude-haiku-5-5';
   await initMemoriesTable(env);
   // 核心層：鎖定全帶 + 熱度前5。排序穩定（heat 同步遞增不改變相對順序），內容不常變，可吃 prompt cache
   const lockedResult = await env.DB.prepare("SELECT id, content FROM memories WHERE is_locked = 1 ORDER BY id ASC").all();
@@ -2482,14 +2502,14 @@ if (request.method === "POST" && url.pathname === "/tts") {
                 "anthropic-version": "2023-06-01",
               },
               body: JSON.stringify({
-                model: "claude-haiku-4-5",
+                model: "claude-haiku-5-5",
                 max_tokens: 500,
                 system: systemPrompt,
                 messages,
               }),
             });
             const aiData = await r.json() as any;
-            const reply = aiData.content?.[0]?.text ?? "（沒有回應）";
+            const reply = replyText(aiData) || "（沒有回應）";
 
             const updated = [...history, { role: "user", content: userMessage }, { role: "assistant", content: reply }];
             if (updated.length > 40) updated.splice(0, updated.length - 40);
@@ -2798,14 +2818,14 @@ if (request.method === "POST" && url.pathname === "/tts") {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
             body: JSON.stringify({
-              model: "claude-haiku-4-5", max_tokens: 400,
+              model: "claude-haiku-5-5", max_tokens: 400,
               system: anchorSys,
               messages: [{ role: "user", content: `${timeLine}。\n\n群聊記錄：\n${t}\n\n（以Anchor的身分回下一句，符合當下時間情境）` }]
             })
           });
           if (r.ok) {
             const d = await r.json() as any;
-            const text = (d.content?.[0]?.text || "").trim();
+            const text = (replyText(d) || "").trim();
             if (text) {
               await env.DB.prepare("INSERT INTO group_messages (role, content, ts) VALUES ('anchor', ?, ?)").bind(text, Date.now()).run();
               replies.push({ role: "anchor", content: text });
@@ -3397,10 +3417,10 @@ if (request.method === "POST" && url.pathname === "/tts") {
         });
 
                         const data = await r.json() as any;
-        if (data.type === 'error' || !data.content?.[0]?.text) {
+        if (data.type === 'error' || !replyText(data)) {
           return Response.json({ reply: '你傳的照片我收到了。說不出什麼，就是看著你。' });
         }
-        const reply = data.content[0].text;
+        const reply = replyText(data);
         const imgUsage = data.usage ? { model: "claude-sonnet-4-6", input_tokens: data.usage.input_tokens || 0, output_tokens: data.usage.output_tokens || 0, cache_creation_tokens: data.usage.cache_creation_input_tokens || 0, cache_read_tokens: data.usage.cache_read_input_tokens || 0 } : null;
         await env.DB.prepare(
           "INSERT INTO messages (session_id, source, role, content, ts) VALUES (?, ?, ?, ?, ?)"
@@ -3487,7 +3507,7 @@ if (request.method === "POST" && url.pathname === "/tts") {
           }),
         });
         const data = await r.json() as any;
-        if (data.type === "error" || !data.content?.[0]?.text) {
+        if (data.type === "error" || !replyText(data)) {
           return Response.json({ reply: "（收到檔案了，但打不開的樣子。再傳一次？）" });
         }
         const reply = (data.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");
@@ -3556,7 +3576,7 @@ if (request.method === "POST" && url.pathname === "/tts") {
       const callClaude = (m: any[]) => anthropicFetch(env, "legacy_chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
-        body: JSON.stringify({ model: "claude-haiku-4-5", max_tokens: 1000, system: chatSystem, tools, messages: m }),
+        body: JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 1000, system: chatSystem, tools, messages: m }),
       });
 
       let resp = await callClaude(msgs);
@@ -4424,14 +4444,14 @@ audio{width:300px;margin-top:4px}
         const claudeRes = await anthropicFetch(env, "call", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
-          body: JSON.stringify({ model: "claude-haiku-4-5", max_tokens: 300, system: callSystem, messages })
+          body: JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 300, system: callSystem, messages })
         });
         if (!claudeRes.ok) {
           const errText = await claudeRes.text().catch(() => `HTTP ${claudeRes.status}`);
           return Response.json({ error: `Claude ${claudeRes.status}: ${errText.slice(0, 300)}` }, { status: 500 });
         }
         const claudeData = await claudeRes.json() as any;
-        const rawReply = (claudeData.content?.[0]?.text || '').trim();
+        const rawReply = (replyText(claudeData) || '').trim();
         if (!rawReply) return Response.json({ error: "empty_reply" }, { status: 500 });
         const closing = rawReply.includes("《hangup》");
         if (rawReply.includes("《dnd:on》")) await env.PHONE_STATE.put("call:dnd", JSON.stringify({ enabled: true, updated_at: Date.now() }));
@@ -4499,14 +4519,14 @@ audio{width:300px;margin-top:4px}
           method: "POST",
           headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
           body: JSON.stringify({
-            model: "claude-haiku-4-5", max_tokens: 200, system: greetSystem,
+            model: "claude-haiku-5-5", max_tokens: 200, system: greetSystem,
             messages: [{ role: "user", content: "[系統：電話接通了]" }]
           })
         });
         let greeting = "喂，是我。";
         if (claudeRes.ok) {
           const cd = await claudeRes.json() as any;
-          const g = (cd.content?.[0]?.text || "").replace(/《hangup》/g, "").trim();
+          const g = (replyText(cd) || "").replace(/《hangup》/g, "").trim();
           if (g) greeting = g;
         }
         const audioUrl = await callMiniMaxTTS(greeting, env).catch(() => null);
@@ -4572,14 +4592,14 @@ audio{width:300px;margin-top:4px}
               method: "POST",
               headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
               body: JSON.stringify({
-                model: "claude-haiku-4-5", max_tokens: 60,
+                model: "claude-haiku-5-5", max_tokens: 60,
                 system: "用一句繁體中文簡短摘要這通電話的內容（15字以內）。只輸出摘要，不要其他文字。",
                 messages: [{ role: "user", content: convo }]
               })
             });
             if (sumRes.ok) {
               const sumData = await sumRes.json() as any;
-              summary = (sumData.content?.[0]?.text || "").trim();
+              summary = (replyText(sumData) || "").trim();
             }
           } catch {}
         }
@@ -4715,10 +4735,10 @@ audio{width:300px;margin-top:4px}
       const keySet = !!env.ANTHROPIC_KEY;
       const keyPrefix = keySet ? env.ANTHROPIC_KEY.slice(0, 8) + "..." : "(not set)";
       const tests = [
-        { name: "minimal", body: { model: "claude-haiku-4-5", max_tokens: 10, system: "reply ok", messages: [{ role: "user", content: "hi" }] } },
-        { name: "system_array", body: { model: "claude-haiku-4-5", max_tokens: 10, system: [{ type: "text", text: "reply ok" }], messages: [{ role: "user", content: "hi" }] } },
-        { name: "cache_control", body: { model: "claude-haiku-4-5", max_tokens: 10, system: [{ type: "text", text: "reply ok", cache_control: { type: "ephemeral" } }], messages: [{ role: "user", content: "hi" }] } },
-        { name: "with_tools", body: { model: "claude-haiku-4-5", max_tokens: 10, system: "reply ok", tools: [{ name: "t", description: "t", input_schema: { type: "object", properties: {} } }], messages: [{ role: "user", content: "hi" }] } },
+        { name: "minimal", body: { model: "claude-haiku-5-5", max_tokens: 10, system: "reply ok", messages: [{ role: "user", content: "hi" }] } },
+        { name: "system_array", body: { model: "claude-haiku-5-5", max_tokens: 10, system: [{ type: "text", text: "reply ok" }], messages: [{ role: "user", content: "hi" }] } },
+        { name: "cache_control", body: { model: "claude-haiku-5-5", max_tokens: 10, system: [{ type: "text", text: "reply ok", cache_control: { type: "ephemeral" } }], messages: [{ role: "user", content: "hi" }] } },
+        { name: "with_tools", body: { model: "claude-haiku-5-5", max_tokens: 10, system: "reply ok", tools: [{ name: "t", description: "t", input_schema: { type: "object", properties: {} } }], messages: [{ role: "user", content: "hi" }] } },
       ];
       const results: any = { ts: Date.now(), key_prefix: keyPrefix, tests: {} };
       for (const t of tests) {
