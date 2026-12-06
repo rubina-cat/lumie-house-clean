@@ -316,11 +316,38 @@ async function openStats() {
           <div style="font-size:22px;font-weight:600;color:var(--text);">${d.month?.messages ?? 0} 則</div>
           <div style="font-size:12px;color:var(--rose);margin-top:2px;">${fmt(d.month?.cost_usd)} ${fmtUsd(d.month?.cost_usd)}</div>
         </div>
+        ${sourceBlock(d.by_source_7d)}
         <div style="font-size:11px;color:var(--light-text);text-align:center;">累計 ${d.total?.messages ?? 0} 則 · ${fmtUsd(d.total?.cost_usd)}</div>
       </div>`;
   } catch(e) {
     content.innerHTML = '載入失敗 😥';
   }
+}
+// 近 7 天按功能分的花費（Worker 的 usage_log.source）
+const USAGE_SOURCE_LABEL = {
+  pwa_chat: 'PWA 聊天', image_chat: 'PWA 傳圖', chat_file: '讀檔案', legacy_chat: '舊版聊天頁', tarot: '塔羅解牌',
+  call: '語音通話', call_summary: '通話摘要', call_reason: '來電理由', call_missed: '未接來電',
+  line_bot: 'LINE', group_chat: '群聊', moments: '動態留言',
+  impulse_msg: '主動傳訊息', morning_msg: '早安', night_msg: '晚安', quote: '首頁一句話',
+  auto_diary: '自動日記', memory_extract: '自動擷取記憶', memory_merge: '記憶整併', memory_conflict: '記憶矛盾檢查',
+  monthly_review: '月度回顧', health_check: '健康檢查頁', other: '其他', '': '未分類（舊紀錄）',
+};
+function sourceBlock(list) {
+  if (!Array.isArray(list) || list.length === 0) return '';
+  const total = list.reduce((a, x) => a + (x.cost_usd || 0), 0);
+  const rows = list.map(x => {
+    const name = USAGE_SOURCE_LABEL[x.source] ?? x.source;
+    const pct = total > 0 ? Math.round((x.cost_usd || 0) / total * 100) : 0;
+    const pc = x.pc_calls ? ` · 💻${x.pc_calls}` : '';
+    return `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
+      <span style="color:var(--text);">${name}</span>
+      <span style="color:var(--light-text);white-space:nowrap;">${x.api_calls || 0} 次${pc} · $${(x.cost_usd || 0).toFixed(3)} · ${pct}%</span>
+    </div>`;
+  }).join('');
+  return `<div style="background:rgba(255,255,255,0.05);border-radius:12px;padding:14px;">
+    <div style="font-size:11px;letter-spacing:0.1em;color:var(--light-text);margin-bottom:6px;">近 7 天花在哪裡</div>
+    ${rows}
+  </div>`;
 }
 function closeStats() {
   document.getElementById('statsOverlay').style.display = 'none';

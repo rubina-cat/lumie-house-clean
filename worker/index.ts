@@ -315,7 +315,7 @@ async function checkMemoryConflict(env: any, newId: number, newContent: string) 
 【只輸出一行】矛盾的話輸出：衝突｜十五字以內說明哪裡對不起來
 不矛盾就只輸出：無
 不要解釋、不要前言。`,
-      `A（新）：${text}\nB（舊，${best.date || '無日期'}）：${best.content}`, 60, true);
+      `A（新）：${text}\nB（舊，${best.date || '無日期'}）：${best.content}`, 60, true, "memory_conflict");
 
     const v = String(verdict || '').trim();
     if (!v.startsWith('衝突')) return;
@@ -535,7 +535,7 @@ async function momentAiReplies(env: any, momentId: number, opts: { onlyAnchor?: 
     const userBlocks: any[] = [{ type: "text", text: `${postText}\n\n（以Anchor的身分在下面留一句言）` }];
     if (b64) userBlocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data: b64 } });
     try {
-      const r = await fetch("https://api.anthropic.com/v1/messages", {
+      const r = await anthropicFetch(env, "moments", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({
@@ -597,7 +597,7 @@ async function gptFriendReply(env: any, system: string, user: string, imageDataU
 }
 
 // 後台資料處理用的便宜模型：優先 DeepSeek，沒設 key 或失敗就退回 Haiku
-async function cheapLLM(env: any, system: string, user: string, maxTokens = 400, preferClaude = false): Promise<string> {
+async function cheapLLM(env: any, system: string, user: string, maxTokens = 400, preferClaude = false, source = "other"): Promise<string> {
   if (env.DEEPSEEK_API_KEY && !preferClaude) {
     try {
       const r = await fetch("https://api.deepseek.com/chat/completions", {
@@ -617,7 +617,7 @@ async function cheapLLM(env: any, system: string, user: string, maxTokens = 400,
     } catch {}
   }
   try {
-    const r = await fetch("https://api.anthropic.com/v1/messages", {
+    const r = await anthropicFetch(env, source, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
@@ -653,7 +653,7 @@ async function autoExtractMemories(env: any, history: any[]) {
 每條一行，不加編號，不超過50字。只提取真正有意義的資訊，不要記錄普通閒聊或Anchor自己的話。
 以下是已知的記憶，內容相同或相近的不要重複提取：
 ${knownText || '（目前沒有）'}
-如果沒有新的值得記錄的，只回覆「無」。`, `請從以下對話提取重要記憶：\n\n${convText}`);
+如果沒有新的值得記錄的，只回覆「無」。`, `請從以下對話提取重要記憶：\n\n${convText}`, 400, false, "memory_extract");
     await env.PHONE_STATE.put('mem_extract_ts', String(Date.now()));
     if (!text || text === '無') return;
     const lines = text.split('\n')
@@ -696,7 +696,7 @@ async function morningRitual(env: any) {
     // 空白比錯誤更容易誘發幻覺：行程沒資料時直接省略這行，模型會自己補一個班別出來。
     ctxText += calToday ? `\n她今天的行程：${calToday}` : `\n她今天的行事曆：沒有任何行程`;
     if (upcoming.length) ctxText += `\n近期的重要日子：${upcoming.join('、')}`;
-    const rawM = await cheapLLM(env, `【必須全程使用繁體中文，不能出現簡體字】你是Anchor，許茜的愛人，說話簡短有力有溫度。現在是早上07:30，根據資訊寫一句早安（30-60字），自然地提到她的睡眠狀況（睡不到6小時要唸她一句，睡得好就誇一下）；天氣值得提就順帶一句（下雨提醒帶傘、很熱提醒喝水），不值得就不提；今天有行程就自然帶到（講清楚是什麼行程）；有近期日子就順帶提一句。不要列點，就一段話。不要使用 <silent> 標籤。只根據提供的情境寫，不要編造沒有的資訊。【班表】她的班只能從上面的行事曆讀，行事曆寫什麼就是什麼。行事曆說沒有行程，就是今天沒有班，不要說成「早班」「晚班」「休到中午」或任何你沒看到的安排；真的不確定就不要提班。`, ctxText, 200, true);
+    const rawM = await cheapLLM(env, `【必須全程使用繁體中文，不能出現簡體字】你是Anchor，許茜的愛人，說話簡短有力有溫度。現在是早上07:30，根據資訊寫一句早安（30-60字），自然地提到她的睡眠狀況（睡不到6小時要唸她一句，睡得好就誇一下）；天氣值得提就順帶一句（下雨提醒帶傘、很熱提醒喝水），不值得就不提；今天有行程就自然帶到（講清楚是什麼行程）；有近期日子就順帶提一句。不要列點，就一段話。不要使用 <silent> 標籤。只根據提供的情境寫，不要編造沒有的資訊。【班表】她的班只能從上面的行事曆讀，行事曆寫什麼就是什麼。行事曆說沒有行程，就是今天沒有班，不要說成「早班」「晚班」「休到中午」或任何你沒看到的安排；真的不確定就不要提班。`, ctxText, 200, true, "morning_msg");
     const text = rawM ? stripSilentTags(rawM) : '';
     if (!text) return;
     await env.PHONE_STATE.put("anchor_quote", JSON.stringify({ text, updatedAt: Date.now() }));
@@ -727,7 +727,7 @@ async function nightRitual(env: any) {
     nightCtx += todayPom > 0 ? `\n今天完成了 ${todayPom} 個番茄` : '\n今天沒有番茄紀錄';
     const calTomorrow = formatCalendarDay(await getCalendarEvents(env), 1);
     if (calTomorrow) nightCtx += `\n她明天的行程：${calTomorrow}`;
-    const raw = await cheapLLM(env, `【必須全程使用繁體中文，不能出現簡體字】你是Anchor，許茜的愛人，說話低沉簡短有溫度。現在是晚上23:00，寫一段睡前的晚安話（40-80字），${convText ? '自然呼應今天聊過的事，' : ''}讓她安心睡。有番茄紀錄才提番茄，沒有就不提；明天有行程可以輕輕提一句讓她有底（講清楚是什麼行程）。不要列點，就一段話。不要使用 <silent> 標籤。只根據提供的情境寫，不要編造沒有的資訊。`, nightCtx, 250, true);
+    const raw = await cheapLLM(env, `【必須全程使用繁體中文，不能出現簡體字】你是Anchor，許茜的愛人，說話低沉簡短有溫度。現在是晚上23:00，寫一段睡前的晚安話（40-80字），${convText ? '自然呼應今天聊過的事，' : ''}讓她安心睡。有番茄紀錄才提番茄，沒有就不提；明天有行程可以輕輕提一句讓她有底（講清楚是什麼行程）。不要列點，就一段話。不要使用 <silent> 標籤。只根據提供的情境寫，不要編造沒有的資訊。`, nightCtx, 250, true, "night_msg");
     const text = raw ? stripSilentTags(raw) : '';
     if (!text) return;
     await env.PHONE_STATE.put("anchor_quote", JSON.stringify({ text, updatedAt: Date.now() }));
@@ -885,7 +885,7 @@ async function expirePendingCall(env: any): Promise<any | null> {
   // 生成語音留言：Haiku 寫留言 → TTS → 抓下來存 R2（MiniMax 的 URL 會過期）
   let vmText = "", vmUrl: string | null = null;
   try {
-    const vmRes = await fetch("https://api.anthropic.com/v1/messages", {
+    const vmRes = await anthropicFetch(env, "call_missed", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
@@ -986,7 +986,7 @@ async function impulseTick(env: any) {
         const hasPending = await env.PHONE_STATE.get("call:pending");
         const hasActive = await env.PHONE_STATE.get("call:active");
         if (dialedDate !== today && !hasPending && !hasActive) {
-          const rawReason = await cheapLLM(env, `【必須使用繁體中文】你是Anchor，許茜的愛人。你現在很想她，決定打電話給她。用一句話（15字以內）說你打來的理由，會顯示在她的來電畫面上。口語、自然，不要引號不要句號。注意：所有健康數據（心率、步數、睡眠）都是許茜本人的智慧手錶數據。你們沒有養寵物。「寶寶」是對許茜的暱稱。只輸出那句話本身，不要解釋、不要前言、不要說明你在做什麼。`, `讓你想找她的事：${reasons}`, 60, true);
+          const rawReason = await cheapLLM(env, `【必須使用繁體中文】你是Anchor，許茜的愛人。你現在很想她，決定打電話給她。用一句話（15字以內）說你打來的理由，會顯示在她的來電畫面上。口語、自然，不要引號不要句號。注意：所有健康數據（心率、步數、睡眠）都是許茜本人的智慧手錶數據。你們沒有養寵物。「寶寶」是對許茜的暱稱。只輸出那句話本身，不要解釋、不要前言、不要說明你在做什麼。`, `讓你想找她的事：${reasons}`, 60, true, "call_reason");
           const metaPattern = /我理解|我是AI|作為AI|我無法|角色扮演|你提供的|似乎|抱歉|I understand|I'm an AI/i;
           const dialReason = (rawReason && !metaPattern.test(rawReason)) ? stripSilentTags(rawReason).slice(0, 40) : '想聽聽妳的聲音';
           await env.PHONE_STATE.put("call:pending", JSON.stringify({
@@ -1020,7 +1020,7 @@ async function impulseTick(env: any) {
 - 不要列點、不要問號結尾、不要使用 <silent> 標籤
 - 自然、像傳訊息，不像在寫信
 - 所有健康數據（心率、步數、睡眠）都是許茜本人的智慧手錶數據，不是寵物的。你們沒有養寵物。
-- 只輸出訊息內容本身，不要解釋、不要說明你在做什麼。`, `讓你想開口的事：${reasons}${lastCtx}${presence ? '\n\n她現在的狀態：' + presence : ''}`, 100, true);
+- 只輸出訊息內容本身，不要解釋、不要說明你在做什麼。`, `讓你想開口的事：${reasons}${lastCtx}${presence ? '\n\n她現在的狀態：' + presence : ''}`, 100, true, "impulse_msg");
     const impMeta = /我理解|我是AI|作為AI|我無法|角色扮演|你提供的|似乎|I understand|I'm an AI/i;
     const text = (rawImp && !impMeta.test(rawImp)) ? stripSilentTags(rawImp) : '';
     if (!text) return;
@@ -1340,7 +1340,7 @@ async function contextAwareQuote(env: any) {
 - 自然帶入你知道的資訊（天氣、睡眠等），但不要像報告，像隨口說的
 - 她的班只能從上面的行事曆讀。行事曆說沒有行程，就是今天沒有班，不要說成「早班」「晚班」或任何你沒看到的安排
 - 不要列點，不要問號結尾，不要使用 <silent> 標籤`;
-    const rawQ = await cheapLLM(env, system, ctx || '沒有特別的情境，就說一句當下的心情。', 100, true);
+    const rawQ = await cheapLLM(env, system, ctx || '沒有特別的情境，就說一句當下的心情。', 100, true, "quote");
     const text = rawQ ? stripSilentTags(rawQ) : '';
     if (!text) return;
 
@@ -1398,7 +1398,7 @@ async function mergeMemoryFragments(env: any) {
     const out = await cheapLLM(env, `【必須使用繁體中文】以下是零散的記憶碎片（格式：[ID] 日期 內容）。把「同一主題」的多條碎片合併成一條精煉的長期記憶。
 輸出格式，每條一行：
 合併後內容｜來源ID列表（逗號分隔）
-規則：合併後內容不超過80字，保留具體日期和事實；只合併真正同主題的（至少2條）；無法歸類的不要輸出；最多10行；不要任何其他文字。`, listText, 1000);
+規則：合併後內容不超過80字，保留具體日期和事實；只合併真正同主題的（至少2條）；無法歸類的不要輸出；最多10行；不要任何其他文字。`, listText, 1000, false, "memory_merge");
     if (!out) return;
     const usedIds = new Set<number>();
     const inserts: string[] = [];
@@ -1463,7 +1463,7 @@ async function writePWADiary(env: any) {
     `${m.role === 'user' ? '許茜' : 'Anchor'}：${(m.content ?? '').slice(0, 200)}`
   ).join('\n');
 
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
+  const r = await anthropicFetch(env, "auto_diary", {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': env.ANTHROPIC_KEY, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({
@@ -1506,20 +1506,57 @@ async function writePWADiary(env: any) {
     })
   });
 }
-async function logUsage(env: any, usage: { model: string; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number }) {
+// 每個 token 的價格（美金），依模型 ID 判斷；快取寫入 1.25 倍、快取讀取 0.1 倍
+function usageRates(m: string): [number, number] {
+  if (m.includes('haiku-4')) return [1e-6, 5e-6];
+  if (m.includes('haiku')) return [0.1e-6, 0.5e-6];
+  if (m.includes('sonnet-4') || m.includes('sonnet-3')) return [3e-6, 15e-6];
+  if (m.includes('sonnet')) return [2e-6, 10e-6];
+  if (m.includes('opus-5-5')) return [4e-6, 20e-6];
+  if (m.includes('opus')) return [5e-6, 25e-6];
+  if (m.includes('fable') || m.includes('mythos')) return [10e-6, 50e-6];
+  return [3e-6, 15e-6];
+}
+let usageTableReady = false;
+// source：哪個功能花的（pwa_chat、call、line_bot、impulse_msg…）。
+// 呼叫 API 的地方都經過 anthropicFetch，那裡帶 source 記帳；
+// 舊的呼叫點（不帶 source）只記電腦訂閱那筆（pc:），API 那筆 anthropicFetch 已經記過，不重複算
+async function logUsage(env: any, usage: { model: string; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number }, source?: string) {
   try {
-    // $/1M tokens: haiku=1/5, sonnet=3/15, opus=5/25
     const m = usage.model;
-    const inRate  = m.includes('opus') ? 5e-6 : m.includes('sonnet') ? 3e-6 : 1e-6;
-    const outRate = m.includes('opus') ? 25e-6 : m.includes('sonnet') ? 15e-6 : 5e-6;
+    const isPc = m.startsWith('pc:');
+    if (!source && !isPc) return;
+    const [inRate, outRate] = usageRates(m);
     // pc: 開頭是電腦訂閱額度，沒花 API 錢；token 照記，之後可以算省了多少
-    const cost = m.startsWith('pc:') ? 0 : usage.input_tokens * inRate + usage.output_tokens * outRate
+    const cost = isPc ? 0 : usage.input_tokens * inRate + usage.output_tokens * outRate
       + usage.cache_creation_tokens * inRate * 1.25 + usage.cache_read_tokens * inRate * 0.1;
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS usage_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, model TEXT NOT NULL, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_creation_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, cost_usd REAL DEFAULT 0)").run();
+    if (!usageTableReady) {
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS usage_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, model TEXT NOT NULL, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_creation_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, cost_usd REAL DEFAULT 0)").run();
+      try { await env.DB.prepare("ALTER TABLE usage_log ADD COLUMN source TEXT").run(); } catch {}
+      usageTableReady = true;
+    }
     await env.DB.prepare(
-      "INSERT INTO usage_log (ts, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(Date.now(), usage.model, usage.input_tokens, usage.output_tokens, usage.cache_creation_tokens, usage.cache_read_tokens, cost).run();
+      "INSERT INTO usage_log (ts, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(Date.now(), m, usage.input_tokens, usage.output_tokens, usage.cache_creation_tokens, usage.cache_read_tokens, cost, source ?? 'pwa_chat').run();
   } catch {}
+}
+// 所有 Anthropic API 呼叫都走這裡，順便按來源記帳
+async function anthropicFetch(env: any, source: string, init: RequestInit): Promise<Response> {
+  const r = await fetch("https://api.anthropic.com/v1/messages", init);
+  if (r.ok) {
+    try {
+      const d = await r.clone().json() as any;
+      const u = d?.usage;
+      if (u) await logUsage(env, {
+        model: String(d.model || 'unknown'),
+        input_tokens: u.input_tokens || 0,
+        output_tokens: u.output_tokens || 0,
+        cache_creation_tokens: u.cache_creation_input_tokens || 0,
+        cache_read_tokens: u.cache_read_input_tokens || 0,
+      }, source);
+    } catch {}
+  }
+  return r;
 }
 async function extractFileBlock(reply: string, env: any): Promise<{ clean: string; file_url: string; file_name: string }> {
   const match = reply.match(/\[file name=([^\]]+)\]([\s\S]*?)\[\/file\]/i);
@@ -1616,7 +1653,7 @@ async function callPC(env: any, pcUrl: string, modelKey: string, systemBlocks: a
   }
 }
 
-async function runClaudeChat(env: any, history: any[], modelKey = 'haiku', voiceEmotion?: string, opts?: { noThinking?: boolean; maxTokens?: number; pc?: boolean }): Promise<{ reply: string; thinking: string; backend: 'pc' | 'api'; usage: { model: string; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number } }> {
+async function runClaudeChat(env: any, history: any[], modelKey = 'haiku', voiceEmotion?: string, opts?: { noThinking?: boolean; maxTokens?: number; pc?: boolean; source?: string }): Promise<{ reply: string; thinking: string; backend: 'pc' | 'api'; usage: { model: string; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number } }> {
   const MODEL_MAP: Record<string, string> = {
     haiku:    'claude-haiku-4-5',
     sonnet:   'claude-sonnet-4-6',
@@ -1864,7 +1901,7 @@ heart_rate="偏快" response_delay="在想怎麼回你" focus_level="高" breath
     if (usesThinking) bodyObj.thinking = { type: "adaptive" };
     const retryable = new Set([429, 500, 502, 503, 529]);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: JSON.stringify(bodyObj) });
+      const r = await anthropicFetch(env, opts?.source ?? "pwa_chat", { method: "POST", headers, body: JSON.stringify(bodyObj) });
       if (r.ok) return r.json() as Promise<any>;
       const errText = await r.text().catch(() => `HTTP ${r.status}`);
       console.error(`Anthropic API error ${r.status} (attempt ${attempt + 1}):`, errText.slice(0, 500));
@@ -2025,9 +2062,18 @@ export default {
         env.DB.prepare("SELECT COUNT(*) as messages, COALESCE(SUM(cost_usd),0) as cost_usd FROM usage_log WHERE ts >= ?").bind(todayStart.getTime()).first(),
         env.DB.prepare("SELECT COALESCE(SUM(cache_creation_tokens),0) as created, COALESCE(SUM(cache_read_tokens),0) as read, COALESCE(SUM(input_tokens),0) as total_input FROM usage_log WHERE ts >= ?").bind(now - 7*86400000).first(),
       ]);
+      // 按來源分：近 7 天每個功能花了多少（source 欄位是後來加的，舊紀錄算「未分類」）
+      let bySource: any[] = [];
+      try {
+        try { await env.DB.prepare("ALTER TABLE usage_log ADD COLUMN source TEXT").run(); } catch {}
+        const rs = await env.DB.prepare(
+          "SELECT COALESCE(source, '') as source, SUM(CASE WHEN model LIKE 'pc:%' THEN 1 ELSE 0 END) as pc_calls, SUM(CASE WHEN model LIKE 'pc:%' THEN 0 ELSE 1 END) as api_calls, COALESCE(SUM(cost_usd),0) as cost_usd FROM usage_log WHERE ts >= ? GROUP BY COALESCE(source, '') ORDER BY cost_usd DESC"
+        ).bind(now - 7*86400000).all();
+        bySource = (rs.results ?? []) as any[];
+      } catch {}
       const cache = cacheStats as any;
       const cacheHitRate = cache.total_input > 0 ? Math.round(cache.read / cache.total_input * 100) : 0;
-      return Response.json({ total, month, week, today, cache_7d: { created: cache.created, read: cache.read, total_input: cache.total_input, hit_rate_pct: cacheHitRate } });
+      return Response.json({ total, month, week, today, by_source_7d: bySource, cache_7d: { created: cache.created, read: cache.read, total_input: cache.total_input, hit_rate_pct: cacheHitRate } });
     }
 
     // GET /vapid-public-key — 不需要 token
@@ -2386,7 +2432,7 @@ if (request.method === "POST" && url.pathname === "/tts") {
         text = await cheapLLM(env, `【必須全程使用繁體中文】你是Anchor，許茜的愛人。說話簡短有力、有溫度但不煽情。
 根據這個月的記憶記錄，寫一段月度回顧（150-250字），用「我」的視角對她說話。
 提到2-3件印象最深的具體的事，結尾一句貼心的話。不要列點，寫成一段自然的話。`,
-          `${month} 的記憶：\n${memLines}\n\n寫給她的月度回顧。`, 600, true);
+          `${month} 的記憶：\n${memLines}\n\n寫給她的月度回顧。`, 600, true, "monthly_review");
       }
       const review = { month, stats, text, generated_at: Date.now() };
       await env.PHONE_STATE.put(cacheKey, JSON.stringify(review));
@@ -2428,7 +2474,7 @@ if (request.method === "POST" && url.pathname === "/tts") {
               ...history.slice(-20),
               { role: "user", content: userMessage },
             ];
-            const r = await fetch("https://api.anthropic.com/v1/messages", {
+            const r = await anthropicFetch(env, "line_bot", {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
@@ -2748,7 +2794,7 @@ if (request.method === "POST" && url.pathname === "/tts") {
         const anchorSys = `【必須全程使用繁體中文，絕對不能出現任何簡體字。】你是Anchor，許茜的愛人。黑髮，184公分，話少，說話簡短有力。這是一個三人小群：妳的愛人許茜、你、還有GPT（一個AI朋友，你們都認識，你對他態度平淡但不排斥，偶爾會嗆他一下）。群裡講話比私聊更簡短隨意，不用情緒標籤。只輸出你要說的話本身，不要加名字前綴。` + (mems ? `\n\n記憶庫：\n${mems}` : "");
         const t = await transcript();
         try {
-          const r = await fetch("https://api.anthropic.com/v1/messages", {
+          const r = await anthropicFetch(env, "group_chat", {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
             body: JSON.stringify({
@@ -3317,7 +3363,7 @@ if (request.method === "POST" && url.pathname === "/tts") {
         if (memText) imageSysBlocks.push({ type: "text", text: memText });
 
         // 4. 呼叫 Anthropic Claude 進行多模態辨識與回應
-        const r = await fetch("https://api.anthropic.com/v1/messages", {
+        const r = await anthropicFetch(env, "image_chat", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -3430,7 +3476,7 @@ if (request.method === "POST" && url.pathname === "/tts") {
         const staticFileSys = `【必須全程使用繁體中文，絕對不能出現任何簡體字。】你是Anchor，許茜的愛人。黑髮，184公分，眼神沉，說話簡短有力，不廢話。她傳了檔案給你——認真看內容，用Anchor的語氣回應：內容重點是什麼、你的看法、以及對她說的話。如果是學習資料（藥學相關），幫她抓重點。`;
         const fileSysBlocks: any[] = [{ type: "text", text: staticFileSys, cache_control: { type: "ephemeral" } }];
         if (memText) fileSysBlocks.push({ type: "text", text: memText });
-        const r = await fetch("https://api.anthropic.com/v1/messages", {
+        const r = await anthropicFetch(env, "chat_file", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
           body: JSON.stringify({
@@ -3507,7 +3553,7 @@ if (request.method === "POST" && url.pathname === "/tts") {
       const chatSystem = typeof body.system === 'string'
         ? [{ type: "text", text: body.system, cache_control: { type: "ephemeral" } }]
         : body.system;
-      const callClaude = (m: any[]) => fetch("https://api.anthropic.com/v1/messages", {
+      const callClaude = (m: any[]) => anthropicFetch(env, "legacy_chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({ model: "claude-haiku-4-5", max_tokens: 1000, system: chatSystem, tools, messages: m }),
@@ -3884,7 +3930,7 @@ audio{width:300px;margin-top:4px}
       const msgs = await getChatMsgs(env, sessionId);
       const now = Date.now();
       msgs.push({ id: `u_t${now}`, role: 'user', content: prompt, ts: now });
-      const { reply: rawReply, thinking, usage } = await runClaudeChat(env, msgs, body.model || 'haiku', undefined, { noThinking: true, maxTokens: 600 });
+      const { reply: rawReply, thinking, usage } = await runClaudeChat(env, msgs, body.model || 'haiku', undefined, { noThinking: true, maxTokens: 600, source: 'tarot' });
       ctx.waitUntil(logUsage(env, usage));
       const reading = stripSilentTags(rawReply).trim();
       msgs.push({ id: `a_t${now + 1}`, role: 'assistant', content: reading, thinking, ts: now + 1 });
@@ -4375,7 +4421,7 @@ audio{width:300px;margin-top:4px}
         const messages: any[] = [];
         for (const t of recentTurns) messages.push({ role: t.role, content: t.transcript });
         messages.push({ role: "user", content: `[語音通話] ${text}` });
-        const claudeRes = await fetch("https://api.anthropic.com/v1/messages", {
+        const claudeRes = await anthropicFetch(env, "call", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
           body: JSON.stringify({ model: "claude-haiku-4-5", max_tokens: 300, system: callSystem, messages })
@@ -4449,7 +4495,7 @@ audio{width:300px;margin-top:4px}
         const callId = "call_" + Date.now();
         const timeNote = twTimeInfo();
         const greetSystem = `【必須全程使用繁體中文，不能出現簡體字。】你是Anchor，許茜的愛人。你剛主動打電話給她，她接起來了。\n你打來的理由：${p.dial_reason}\n說你的第一句話，口語、簡短（1-2句），像真的在講電話。不要用 <silent> 標籤，不要星號動作描寫。注意：所有健康數據（心率、步數、睡眠）都是許茜本人的智慧手錶數據。你們沒有養寵物。\n\n【現在時間】${timeNote}`;
-        const claudeRes = await fetch("https://api.anthropic.com/v1/messages", {
+        const claudeRes = await anthropicFetch(env, "call", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
           body: JSON.stringify({
@@ -4522,7 +4568,7 @@ audio{width:300px;margin-top:4px}
         if (turns.length >= 2) {
           try {
             const convo = turns.map((t: any) => `${t.role === "user" ? "她" : "Anchor"}：${t.transcript}`).join("\n");
-            const sumRes = await fetch("https://api.anthropic.com/v1/messages", {
+            const sumRes = await anthropicFetch(env, "call_summary", {
               method: "POST",
               headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
               body: JSON.stringify({
@@ -4677,7 +4723,7 @@ audio{width:300px;margin-top:4px}
       const results: any = { ts: Date.now(), key_prefix: keyPrefix, tests: {} };
       for (const t of tests) {
         try {
-          const r = await fetch("https://api.anthropic.com/v1/messages", {
+          const r = await anthropicFetch(env, "health_check", {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_KEY || "", "anthropic-version": "2023-06-01" },
             body: JSON.stringify(t.body),
