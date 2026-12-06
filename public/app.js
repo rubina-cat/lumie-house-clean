@@ -662,7 +662,13 @@ async function sendSubscriptionToServer(sub) {
 let chatMsgs = [];
 let chatSending = false;
 let currentSession = 'default';
+// 選單只剩 haiku／opus55／opus46；以前選過已拿掉的模型，換成最接近的（Opus 4.8 → Opus 5.5，Sonnet → Haiku）
+const CHAT_MODEL_MIGRATE = { opus: 'opus55', sonnet: 'haiku', sonnet5: 'haiku' };
 let currentModel = localStorage.getItem('chat_model') || 'haiku';
+if (CHAT_MODEL_MIGRATE[currentModel]) {
+  currentModel = CHAT_MODEL_MIGRATE[currentModel];
+  try { localStorage.setItem('chat_model', currentModel); } catch {}
+}
 
 function escHtml(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');

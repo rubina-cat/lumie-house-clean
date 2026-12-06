@@ -1647,7 +1647,7 @@ async function callPC(env: any, pcUrl: string, modelKey: string, systemBlocks: a
       signal: ctrl.signal,
       headers: { "Content-Type": "application/json", "X-PC-Secret": env.PC_SHARED_SECRET },
       body: JSON.stringify({
-        model: modelKey,
+        model: modelKey === 'opus55' ? 'opus' : modelKey, // 電腦端不認得 opus55，用 claude 的 opus（最新版）
         thinking: withThinking,
         system: systemBlocks.map((b: any) => b.text).join(""),
         messages: msgs.map((m: any) => ({ role: m.role, content: stripCache(m.content) })),
@@ -1680,6 +1680,7 @@ async function runClaudeChat(env: any, history: any[], modelKey = 'haiku', voice
     sonnet5:  'claude-sonnet-5',
     opus46:   'claude-opus-4-6',
     opus:     'claude-opus-4-8',
+    opus55:   'claude-opus-5-5',
   };
   const modelId = MODEL_MAP[modelKey] ?? 'claude-haiku-5-5';
   await initMemoriesTable(env);
@@ -1919,6 +1920,13 @@ heart_rate="偏快" response_delay="在想怎麼回你" focus_level="高" breath
     };
     const bodyObj: any = { model: modelId, max_tokens: maxTok, system: systemBlocks, tools, messages: m };
     if (usesThinking) bodyObj.thinking = { type: "adaptive" };
+    if (modelId === 'claude-opus-5-5') {
+      // Opus 5.5 不能關思考：要「不思考」的呼叫（例如塔羅）改用最低 effort，並放寬上限免得思考把額度吃光、回覆變空
+      if (!usesThinking) { bodyObj.output_config = { effort: "low" }; bodyObj.max_tokens = Math.max(maxTok, 4000); }
+      // 被安全分類器擋下時由伺服器自動換模型回答，不會只拿到空回覆
+      bodyObj.fallbacks = "default";
+      headers["anthropic-beta"] = "server-side-fallback-2026-07-01";
+    }
     const retryable = new Set([429, 500, 502, 503, 529]);
     for (let attempt = 0; attempt < 3; attempt++) {
       const r = await anthropicFetch(env, opts?.source ?? "pwa_chat", { method: "POST", headers, body: JSON.stringify(bodyObj) });
