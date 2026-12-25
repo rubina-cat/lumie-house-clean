@@ -143,7 +143,9 @@ function runClaude({ model, thinking, system, messages }) {
       cleanup();
       if (!result || result.is_error || typeof result.result !== "string" || !result.result.trim()) {
         // 額度用完、登入過期等都會走這裡；只記狀態，不記內容
-        return reject(new Error(`claude exit ${code}, subtype=${result?.subtype ?? "none"}, stderr=${errTail.replace(/\s+/g, " ").slice(0, 200)}`));
+        // is_error 時 result 是錯誤訊息（例如額度用完、要重新登入），不是對話內容，記下來才知道原因
+        const why = result?.is_error && typeof result.result === "string" ? `, msg=${result.result.replace(/\s+/g, " ").slice(0, 200)}` : "";
+        return reject(new Error(`claude exit ${code}, subtype=${result?.subtype ?? "none"}${why}, stderr=${errTail.replace(/\s+/g, " ").slice(0, 200)}`));
       }
       resolve({ reply: result.result, thinking: thoughts.join("\n"), usage: result.usage ?? {} });
     });
